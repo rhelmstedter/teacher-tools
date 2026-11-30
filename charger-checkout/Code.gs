@@ -6,8 +6,9 @@
  *   1. A Google Form asks "Checking out or returning?"
  *        - Checking out → Name + Period → Submit
  *        - Returning    → Submit (the verified school email identifies the student)
- *   2. On a checkout it alerts you (email, plus Google Chat if CHAT_WEBHOOK_URL is set)
- *      and schedules a reminder for the end of that student's period.
+ *   2. On a checkout it alerts you (Google Chat if CHAT_WEBHOOK_URL is set, email if not)
+ *      and schedules a reminder for the end of that student's period. If the period
+ *      ends without a return, the student gets a reminder and you get one email.
  *   3. On a return it marks that student's open checkout as Returned, so no reminder
  *      goes out. A return with no matching checkout gets flagged to you.
  *
@@ -29,7 +30,8 @@ const RETURN_PLACE = 'Room 000';
 
 const PERIODS = [1, 2, 3, 4, 5, 6];
 
-// Optional Google Chat incoming-webhook URL for desktop pop-ups. '' = email only.
+// Optional Google Chat incoming-webhook URL. When set, checkout and return alerts go to
+// Chat instead of email. '' = email alerts. Overdue chargers are always emailed.
 const CHAT_WEBHOOK_URL = '';
 
 // Also alert you when a charger comes back? (Unmatched returns are always flagged.)
@@ -185,6 +187,7 @@ function sendDueReminders() {
   if (last < 2) return;
   const rows = sheet.getRange(2, 1, last - 1, HEADERS.length).getValues();
   const now = new Date();
+  const overdue = [];
 
   rows.forEach((r, i) => {
     const name = r[COL.name - 1], period = r[COL.period - 1], email = r[COL.email - 1];
@@ -198,13 +201,26 @@ function sendDueReminders() {
       `and fill out the form again with "${RETURNING}".\n\nThanks!\n${TEACHER_NAME}`
     );
     sheet.getRange(i + 2, COL.reminded).setValue(new Date());
+    overdue.push(`${name} (P${period}, ${email})`);
   });
+
+  // One email to you per check, listing everyone whose period ended without a return.
+  if (overdue.length) {
+    const who = overdue.length === 1 ? overdue[0] : `${overdue.length} students`;
+    MailApp.sendEmail(
+      Session.getEffectiveUser().getEmail(),
+      `⏰ Charger not returned: ${who}`,
+      `These students' periods ended and they haven't returned their charger. ` +
+      `They've each been sent a reminder.\n\n` + overdue.join('\n')
+    );
+  }
 }
 
 // ===================== HELPERS =====================
 
+// Checkout and return alerts go to Google Chat when CHAT_WEBHOOK_URL is set,
+// and to your email only when it isn't.
 function notify_(subject, body) {
-  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), subject, body);
   if (CHAT_WEBHOOK_URL) {
     UrlFetchApp.fetch(CHAT_WEBHOOK_URL, {
       method: 'post',
@@ -212,6 +228,8 @@ function notify_(subject, body) {
       payload: JSON.stringify({ text: subject }),
       muteHttpExceptions: true,
     });
+  } else {
+    MailApp.sendEmail(Session.getEffectiveUser().getEmail(), subject, body);
   }
 }
 
