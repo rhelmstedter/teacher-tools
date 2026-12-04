@@ -8,7 +8,8 @@
  *        - Returning    → Submit (the verified school email identifies the student)
  *   2. On a checkout it alerts you (Google Chat if CHAT_WEBHOOK_URL is set, email if not)
  *      and schedules a reminder for the end of that student's period. If the period
- *      ends without a return, the student gets a reminder and you get one email.
+ *      ends without a return, the student gets a reminder and you get one email. A
+ *      student who still hasn't returned it gets a second reminder at the last bell.
  *   3. On a return it marks that student's open checkout as Returned, so no reminder
  *      goes out. A return with no matching checkout gets flagged to you.
  *
@@ -65,8 +66,8 @@ const SPECIAL_DAYS = {
 };
 
 // Log sheet columns (1-based)
-const COL = { time: 1, name: 2, period: 3, email: 4, due: 5, reminded: 6, returned: 7, returnedAt: 8 };
-const HEADERS = ['Checked out', 'Name', 'Period', 'Email', 'Due back', 'Reminder sent', 'Returned', 'Returned at'];
+const COL = { time: 1, name: 2, period: 3, email: 4, due: 5, reminded: 6, returned: 7, returnedAt: 8, dayEndReminded: 9 };
+const HEADERS = ['Checked out', 'Name', 'Period', 'Email', 'Due back', 'Reminder sent', 'Returned', 'Returned at', 'End-of-day reminder'];
 
 // ===================== SETUP (first time only) =====================
 
@@ -191,17 +192,42 @@ function sendDueReminders() {
 
   rows.forEach((r, i) => {
     const name = r[COL.name - 1], period = r[COL.period - 1], email = r[COL.email - 1];
-    const due = r[COL.due - 1], sent = r[COL.reminded - 1], returned = r[COL.returned - 1];
-    if (sent || returned === true || !(due instanceof Date) || due > now) return;
+    const checkedOut = r[COL.time - 1], due = r[COL.due - 1];
+    const sent = r[COL.reminded - 1], sentEndOfDay = r[COL.dayEndReminded - 1];
+    if (r[COL.returned - 1] === true || !(due instanceof Date)) return;
     const first = String(name).split(' ')[0] || 'there';
+
+    // First reminder: when the student's period ends.
+    if (!sent) {
+      if (due > now) return;
+      MailApp.sendEmail(
+        email,
+        'Reminder: return the charger',
+        `Hi ${first},\n\nPeriod ${period} is over. Please return the charger you borrowed to ${RETURN_PLACE} ` +
+        `and fill out the form again with "${RETURNING}".\n\nThanks!\n${TEACHER_NAME}`
+      );
+      sheet.getRange(i + 2, COL.reminded).setValue(now);
+      overdue.push(`${name} (P${period}, ${email})`);
+      return;
+    }
+
+    // Second reminder: at the last bell, if the first one went out before then.
+    if (sentEndOfDay || !(checkedOut instanceof Date)) return;
+    const day = d => Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    if (day(checkedOut) !== day(now)) return; // only on the day of the checkout
+    const endOfDay = endOfDay_(checkedOut);
+    if (!endOfDay || due >= endOfDay || endOfDay > now) return;
     MailApp.sendEmail(
       email,
-      'Reminder: return the charger',
-      `Hi ${first},\n\nPeriod ${period} is over. Please return the charger you borrowed to ${RETURN_PLACE} ` +
-      `and fill out the form again with "${RETURNING}".\n\nThanks!\n${TEACHER_NAME}`
+      'Second reminder: return the charger',
+      `Hi ${first},\n\nThe school day is over and the charger you borrowed in period ${period} still hasn't been returned. ` +
+      `Please bring it back to ${RETURN_PLACE} as soon as you can, and fill out the form with "${RETURNING}" when you do.\n\n` +
+      `Thanks!\n${TEACHER_NAME}`
     );
-    sheet.getRange(i + 2, COL.reminded).setValue(new Date());
-    overdue.push(`${name} (P${period}, ${email})`);
+    if (!sheet.getRange(1, COL.dayEndReminded).getValue()) {
+      sheet.getRange(1, COL.dayEndReminded).setValue(HEADERS[COL.dayEndReminded - 1]).setFontWeight('bold');
+    }
+    sheet.getRange(i + 2, COL.dayEndReminded).setValue(now);
   });
 
   // One email to you per check, listing everyone whose period ended without a return.
@@ -244,6 +270,20 @@ function dueTime_(date, period) {
   due.setHours(h, m, 0, 0);
   // Checked out after that period already ended? Remind 5 minutes from now instead.
   return due > date ? due : new Date(date.getTime() + 5 * 60 * 1000);
+}
+
+// The last bell on the day of `date` (the latest period end in that day's schedule).
+function endOfDay_(date) {
+  const key = Utilities.formatDate(date, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const name = SPECIAL_DAYS[key] || WEEKDAY_SCHEDULE[date.getDay()];
+  if (!name) return null;
+  const ends = Object.values(SCHEDULES[name]).map(t => {
+    const [h, m] = t.split(':').map(Number);
+    const d = new Date(date);
+    d.setHours(h, m, 0, 0);
+    return d;
+  });
+  return new Date(Math.max(...ends));
 }
 
 function fmtTime_(d) {
